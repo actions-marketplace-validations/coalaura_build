@@ -69,11 +69,8 @@ if [[ "$INPUT_LINK" == "dynamic" && "$INPUT_CGO" != "true" ]]; then
     error "dynamic linking requires cgo: true"
 fi
 
-if [[ ! "$INPUT_BUILDER_VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-    error "invalid builder version: $INPUT_BUILDER_VERSION"
-fi
-
-image="coalaura/builder:$INPUT_BUILDER_VERSION"
+base_image="$BUILDER_IMAGE"
+image="$base_image"
 
 arguments=(
     build
@@ -127,6 +124,8 @@ if [[ -n "$INPUT_PACKAGE" ]]; then
     arguments+=(--package "$INPUT_PACKAGE")
 fi
 
+output=""
+
 if [[ -n "$INPUT_OUTPUT" ]]; then
     output="$INPUT_OUTPUT"
 
@@ -164,6 +163,37 @@ mkdir -p \
     "$go_cache" \
     "$go_mod_cache"
 
+if [[ -n "${INPUT_PRE//[[:space:]]/}" ]]; then
+    pre_hash="$(
+        printf '%s\n%s' "$base_image" "$INPUT_PRE" |
+            sha256sum |
+            cut -c1-16
+    )"
+
+    pre_context="$cache_root/pre-$pre_hash"
+    image="coalaura-builder-pre:$pre_hash"
+
+    mkdir -p "$pre_context"
+
+    printf '%s\n' "$INPUT_PRE" > "$pre_context/pre.sh"
+
+    cat > "$pre_context/Dockerfile" <<'EOF'
+ARG BASE_IMAGE
+
+FROM ${BASE_IMAGE}
+
+COPY pre.sh /tmp/coalaura-pre.sh
+
+RUN bash -e /tmp/coalaura-pre.sh \
+ && rm /tmp/coalaura-pre.sh
+EOF
+
+    docker build \
+        --build-arg "BASE_IMAGE=$base_image" \
+        --tag "$image" \
+        "$pre_context"
+fi
+
 docker run \
     --rm \
     --user "$(id -u):$(id -g)" \
@@ -180,7 +210,7 @@ docker run \
 
 echo "image=$image" >> "$GITHUB_OUTPUT"
 
-if [[ -n "$INPUT_OUTPUT" && "$INPUT_DEBUG" != "true" ]]; then
+if [[ -n "$output" && "$INPUT_DEBUG" != "true" ]]; then
     echo "path=$output" >> "$GITHUB_OUTPUT"
     echo "filename=$(basename "$output")" >> "$GITHUB_OUTPUT"
 fi

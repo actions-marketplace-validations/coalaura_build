@@ -8,10 +8,10 @@ branding:
   color: blue
 
 inputs:
-  builder-version:
-    description: Version of coalaura/builder to use
+  version:
+    description: Builder version to use
     required: false
-    default: v0.4.3
+    default: latest
 
   os:
     description: Target operating system
@@ -70,6 +70,10 @@ inputs:
     required: false
     default: "false"
 
+  pre:
+    description: Shell script used to extend the builder image before building
+    required: false
+
   go-flags:
     description: Additional Go build flags, one argument per line
     required: false
@@ -95,11 +99,84 @@ runs:
   using: composite
 
   steps:
+    - name: Resolve Builder
+      id: builder
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_OS: ${{ inputs.os }}
+        INPUT_ARCH: ${{ inputs.arch }}
+        INPUT_CGO: ${{ inputs.cgo }}
+        INPUT_LINK: ${{ inputs.link }}
+        INPUT_OPTIMIZATION: ${{ inputs.optimization }}
+        INPUT_PRE: ${{ inputs.pre }}
+      run: |
+        set -euo pipefail
+
+        if [[ ! "$INPUT_VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+          echo "::error::invalid version: $INPUT_VERSION"
+          exit 1
+        fi
+
+        version="$INPUT_VERSION"
+
+        if [[ "$INPUT_OS" == "darwin" && "$INPUT_CGO" == "true" ]]; then
+          version="${version}-macos"
+        fi
+
+        image="coalaura/builder:$version"
+
+        digest="$(
+          docker buildx imagetools inspect "$image" \
+            --format '{{.Manifest.Digest}}'
+        )"
+
+        digest_key="${digest#sha256:}"
+
+        pre_hash="$(
+          printf '%s' "$INPUT_PRE" |
+            sha256sum |
+            cut -c1-16
+        )"
+
+        cache_id="$(
+          printf '%s\n' \
+            "$digest_key" \
+            "$INPUT_OS" \
+            "$INPUT_ARCH" \
+            "$INPUT_CGO" \
+            "$INPUT_LINK" \
+            "$INPUT_OPTIMIZATION" \
+            "$pre_hash" |
+            sha256sum |
+            cut -c1-20
+        )"
+
+        echo "image=${image}@${digest}" >> "$GITHUB_OUTPUT"
+        echo "cache-id=$cache_id" >> "$GITHUB_OUTPUT"
+
+    - name: Cache Go modules
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/coalaura-build/go-mod
+        key: coalaura-build-mod-${{ runner.os }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+        restore-keys: |
+          coalaura-build-mod-${{ runner.os }}-
+
+    - name: Cache Go build
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/coalaura-build/go-build
+        key: coalaura-build-go-${{ runner.os }}-${{ steps.builder.outputs.cache-id }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+        restore-keys: |
+          coalaura-build-go-${{ runner.os }}-${{ steps.builder.outputs.cache-id }}-
+
     - name: Build
       id: build
       shell: bash
       env:
-        INPUT_BUILDER_VERSION: ${{ inputs.builder-version }}
+        BUILDER_IMAGE: ${{ steps.builder.outputs.image }}
+        INPUT_VERSION: ${{ inputs.version }}
         INPUT_OS: ${{ inputs.os }}
         INPUT_ARCH: ${{ inputs.arch }}
         INPUT_CGO: ${{ inputs.cgo }}
@@ -112,6 +189,7 @@ runs:
         INPUT_OUTPUT: ${{ inputs.output }}
         INPUT_TARGET: ${{ inputs.target }}
         INPUT_DEBUG: ${{ inputs.debug }}
+        INPUT_PRE: ${{ inputs.pre }}
         INPUT_GO_FLAGS: ${{ inputs.go-flags }}
         INPUT_ARGUMENTS: ${{ inputs.arguments }}
       run: bash "$GITHUB_ACTION_PATH/entrypoint.sh"
