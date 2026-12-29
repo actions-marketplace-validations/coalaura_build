@@ -61,11 +61,15 @@ The output directory is created automatically when `output` is set. The resolved
 | Input          | Default         | Description                                                   |
 | -------------- | --------------- | ------------------------------------------------------------- |
 | `version`      | `latest`        | Builder version to use                                        |
-| `os`           | Builder default | `linux`, `windows` or `darwin`                                |
-| `arch`         | Builder default | Go target architecture, such as `amd64` or `arm64`            |
+| `os`           | `linux`         | `linux`, `windows` or `darwin`                                |
+| `arch`         | `amd64`         | Go target architecture, such as `amd64` or `arm64`            |
+| `pace`         | `false`         | Compile with `pace` instead of `go`; requires Builder v0.5.1+ |
 | `cgo`          | `false`         | Enable CGO                                                    |
 | `link`         | `static`        | `static` or `dynamic`; dynamic requires CGO                   |
-| `optimization` | `optimize`      | `optimize` or `compatible`                                    |
+| `libc`         | `auto`          | `auto`, `musl`, or `gnu`; explicit choices require Linux and CGO |
+| `optimization` | `optimize`      | CPU targeting mode: `optimize`, `compatible` or `native`      |
+| `cpu`          |                 | Explicit CPU level overriding `optimize` or `compatible`      |
+| `aggressive`   | `false`         | Enable extra Linux CGO optimizations including ThinLTO        |
 | `minify`       | `false`         | Compress the result with UPX                                  |
 | `generate`     | `true`          | Run `go generate ./...`                                       |
 | `gui`          | `false`         | Use the Windows GUI subsystem for Go builds                   |
@@ -78,6 +82,27 @@ The output directory is created automatically when `output` is set. The resolved
 | `arguments`    |                 | Arguments passed after `--`, one argument per line            |
 
 Signing is intentionally not exposed. Use `coalaura/sign` separately when signing is required.
+
+### CPU targeting
+
+`optimize` targets amd64 v3 or arm64 v8.1. Use `compatible` for amd64 v1 or arm64 v8.0, or set `cpu` to a specific level: `v1`-`v4` on amd64, `v8.0`-`v8.9` or `v9.0`-`v9.5` on arm64.
+
+`optimization: native` detects the CPU visible to the Builder container. It requires a matching Linux target and cannot be combined with `cpu`. Prefer a fixed level for releases since runner CPUs can vary.
+
+`aggressive: true` works independently of CPU selection. It enables ThinLTO and other optimizations for externally linked Linux amd64/arm64 CGO executables with musl or dynamic glibc. Builder reports `aggr` when active and `aggr-off` when unavailable.
+
+### PACE
+
+Set `pace: true` to compile with `pace` instead of `go`. The Builder image already includes PACE and the action enables it with Builder's `--pace` flag. This requires Builder `v0.5.1` or later or the default `latest`.
+
+```yaml
+- uses: coalaura/build@v1
+  with:
+    pace: true
+    output: build/example
+```
+
+With `pace: false` (the default), Builder continues to use `go`.
 
 ### Pre-build image setup
 
@@ -155,6 +180,21 @@ Builder uses Zig for supported CGO cross-compilation. For example:
 ```
 
 Dynamic linking requires `cgo: true`.
+
+For Linux CGO builds, `libc: auto` (the default) lets Builder select musl for static linking and GNU/glibc for dynamic linking. Set `libc: musl` or `libc: gnu` to pass Builder's `--musl` or `--gnu` override independently of `link`. Explicit libc selection requires `os: linux` and `cgo: true`.
+
+For example, to dynamically link against musl:
+
+```yaml
+- uses: coalaura/build@v1
+  with:
+    os: linux
+    cgo: true
+    link: dynamic
+    libc: musl
+```
+
+Native dependencies must match the selected libc. Zig's bundled glibc supports dynamic linking only; `link: static` with `libc: gnu` requires an external static glibc toolchain. These defaults and overrides require a Builder image containing the libc-selection update; older pinned images retain their previous behavior and do not support the new flags.
 
 ## Outputs
 

@@ -23,6 +23,11 @@ inputs:
     required: false
     default: amd64
 
+  pace:
+    description: Use pace instead of go for compilation (requires Builder v0.5.1 or later, or latest)
+    required: false
+    default: "false"
+
   cgo:
     description: Enable CGO
     required: false
@@ -33,10 +38,24 @@ inputs:
     required: false
     default: static
 
+  libc:
+    description: Linux CGO libc (auto, musl, or gnu; auto selects musl for static and gnu for dynamic)
+    required: false
+    default: auto
+
   optimization:
-    description: Build mode (optimize or compatible)
+    description: CPU targeting mode (optimize, compatible or native)
     required: false
     default: optimize
+
+  cpu:
+    description: Target CPU level overriding optimize or compatible (e.g. v2 on amd64 or v8.2 on arm64)
+    required: false
+
+  aggressive:
+    description: Enable extra Linux CGO optimizations including ThinLTO
+    required: false
+    default: "false"
 
   minify:
     description: Minify and compress the resulting binary
@@ -106,9 +125,13 @@ runs:
         INPUT_VERSION: ${{ inputs.version }}
         INPUT_OS: ${{ inputs.os }}
         INPUT_ARCH: ${{ inputs.arch }}
+        INPUT_PACE: ${{ inputs.pace }}
         INPUT_CGO: ${{ inputs.cgo }}
         INPUT_LINK: ${{ inputs.link }}
+        INPUT_LIBC: ${{ inputs.libc }}
         INPUT_OPTIMIZATION: ${{ inputs.optimization }}
+        INPUT_CPU: ${{ inputs.cpu }}
+        INPUT_AGGRESSIVE: ${{ inputs.aggressive }}
         INPUT_PRE: ${{ inputs.pre }}
       run: |
         set -euo pipefail
@@ -144,9 +167,13 @@ runs:
             "$digest_key" \
             "$INPUT_OS" \
             "$INPUT_ARCH" \
+            "$INPUT_PACE" \
             "$INPUT_CGO" \
             "$INPUT_LINK" \
+            "$INPUT_LIBC" \
             "$INPUT_OPTIMIZATION" \
+            "$INPUT_CPU" \
+            "$INPUT_AGGRESSIVE" \
             "$pre_hash" |
             sha256sum |
             cut -c1-20
@@ -154,6 +181,33 @@ runs:
 
         echo "image=${image}@${digest}" >> "$GITHUB_OUTPUT"
         echo "cache-id=$cache_id" >> "$GITHUB_OUTPUT"
+
+    - name: Resolve Go Cache
+      id: go-cache
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        if [[ -z "${GOCACHEPROG:-}" ]]; then
+          echo "external=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        cache_program="${GOCACHEPROG%%[[:space:]]*}"
+
+        if [[ "$cache_program" == /* ]]; then
+          cache_program_path="$cache_program"
+        else
+          cache_program_path="$(command -v "$cache_program" || true)"
+        fi
+
+        if [[ -z "$cache_program_path" || ! -x "$cache_program_path" ]]; then
+          echo "::warning::GOCACHEPROG is set, but its executable is unavailable: $cache_program"
+          echo "external=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        echo "external=true" >> "$GITHUB_OUTPUT"
 
     - name: Cache Go modules
       uses: actions/cache@v6
@@ -164,6 +218,7 @@ runs:
           coalaura-build-mod-${{ runner.os }}-
 
     - name: Cache Go build
+      if: steps.go-cache.outputs.external != 'true'
       uses: actions/cache@v6
       with:
         path: ${{ runner.temp }}/coalaura-build/go-build
@@ -176,12 +231,17 @@ runs:
       shell: bash
       env:
         BUILDER_IMAGE: ${{ steps.builder.outputs.image }}
+        USE_EXTERNAL_GO_CACHE: ${{ steps.go-cache.outputs.external }}
         INPUT_VERSION: ${{ inputs.version }}
         INPUT_OS: ${{ inputs.os }}
         INPUT_ARCH: ${{ inputs.arch }}
+        INPUT_PACE: ${{ inputs.pace }}
         INPUT_CGO: ${{ inputs.cgo }}
         INPUT_LINK: ${{ inputs.link }}
+        INPUT_LIBC: ${{ inputs.libc }}
         INPUT_OPTIMIZATION: ${{ inputs.optimization }}
+        INPUT_CPU: ${{ inputs.cpu }}
+        INPUT_AGGRESSIVE: ${{ inputs.aggressive }}
         INPUT_MINIFY: ${{ inputs.minify }}
         INPUT_GENERATE: ${{ inputs.generate }}
         INPUT_GUI: ${{ inputs.gui }}
